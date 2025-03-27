@@ -8,7 +8,7 @@
 BufferedSerial pc(USBTX, USBRX, 115200);
 BufferedSerial router(PA_11, PA_12, XBEE_BAUD);
 PwmOut servo(D9);
-DigitalOut led(LED1); // Onboard LED
+DigitalOut led(LED1);
 
 const uint8_t NETWORK_KEY[16] = {
     0x01, 0x23, 0x45, 0x67,
@@ -35,33 +35,65 @@ void printSpeedBar(int speed) {
     printf("] %3d%%", speed);
 }
 
-void setServoMovement(int value) {
+// Realigned POT mode logic: STOP between 120-130 only
+void setPotentiometerServo(int value) {
     value = value < 0 ? 0 : value > 255 ? 255 : value;
 
     int pulse_us;
-    if (value < 10) pulse_us = 1000;
-    else if (value > 245) pulse_us = 2000;
-    else if (value < 128) pulse_us = 1000 + (value * 1000) / 127;
-    else pulse_us = 1500 + ((value - 128) * 500) / 127;
-
-    servo.pulsewidth_us(pulse_us);
-
     const char* dir;
     int speed = 0;
 
-    if (pulse_us <= 1400) {
+    if (value < 120) {
+        // Accelerated CW: Quadratic scale (faster the lower it is)
+        float t = (120 - value) / 120.0f; // 1.0 → near 0
+        pulse_us = 1500 - (int)(t * t * 500); // 1500 to 1000
         dir = "CW ";
-        speed = (1400 - pulse_us) / 4; // up to ~100%
+        speed = (1500 - pulse_us) / 5;
         led = 0;
-    } else if (pulse_us >= 1600) {
+    } else if (value > 130) {
+        // Accelerated CCW: Quadratic scale (faster the higher it is)
+        float t = (value - 130) / 125.0f; // 0.0 → 1.0
+        pulse_us = 1500 + (int)(t * t * 500); // 1500 to 2000
         dir = "CCW";
-        speed = (pulse_us - 1600) / 4;
+        speed = (pulse_us - 1500) / 5;
         led = 0;
     } else {
+        // STOP
+        pulse_us = 1500;
         dir = "STOP";
         speed = 0;
         led = 1;
     }
+
+    servo.pulsewidth_us(pulse_us);
+
+    printf("VAL:%3d → %4dμs %s | Speed: ", value, pulse_us, dir);
+    printSpeedBar(speed);
+    printf("\n");
+}
+
+// LDR logic: threshold-based only
+void setLDRServo(int value) {
+    const char* dir;
+    int pulse_us;
+
+    if (value > 230) {
+        pulse_us = 1000; // CW
+        dir = "CW ";
+        led = 0;
+    } else if (value < 120) {
+        pulse_us = 2000; // CCW
+        dir = "CCW";
+        led = 0;
+    } else {
+        pulse_us = 1500; // STOP
+        dir = "STOP";
+        led = 1;
+    }
+
+    servo.pulsewidth_us(pulse_us);
+
+    int speed = (dir[0] == 'S') ? 0 : abs(pulse_us - 1500) / 5;
 
     printf("VAL:%3d → %4dμs %s | Speed: ", value, pulse_us, dir);
     printSpeedBar(speed);
@@ -77,6 +109,8 @@ void processFrame(uint8_t* frame, uint16_t length) {
 
         int value = 0;
         bool valid = false;
+
+        // Extract value from first 3 characters
         for (int i = 0; i < 3; i++) {
             if (decrypted[i] >= '0' && decrypted[i] <= '9') {
                 value = value * 10 + (decrypted[i] - '0');
@@ -84,13 +118,22 @@ void processFrame(uint8_t* frame, uint16_t length) {
             }
         }
 
-        if (valid && value <= 255) {
-            printf("Decrypted Payload: %s\n", decrypted);
-            setServoMovement(value);
-        } else {
+        char mode = decrypted[3]; // 'P' or 'L'
+
+        if (!valid || value > 255 || (mode != 'P' && mode != 'L')) {
             printf("Invalid decrypted data: ");
             for (int i = 0; i < 16; i++) printf("%02X ", decrypted[i]);
             printf("\n");
+            return;
+        }
+
+        printf("Decrypted Payload: %s  [%s Mode]  ", decrypted,
+               mode == 'P' ? "POT" : "LDR");
+
+        if (mode == 'P') {
+            setPotentiometerServo(value);
+        } else {
+            setLDRServo(value);
         }
     }
 }
@@ -152,15 +195,12 @@ int main() {
     mbedtls_aes_init(&aes);
     mbedtls_aes_setkey_dec(&aes, NETWORK_KEY, 128);
 
-    printf("\nXBee Secure Receiver v4.0\n");
-    printf("AES + Direction + Speed Meter + LED\n");
+    printf("\nXBee Secure Receiver v6.0\n");
+    printf("AES + Realigned POT + LDR + LED + Speed Meter\n");
 
-    setServoMovement(0);
-    ThisThread::sleep_for(500ms);
-    setServoMovement(255);
-    ThisThread::sleep_for(500ms);
-    setServoMovement(127);
-    printf("Ready.\n");
+    setPotentiometerServo(0);  ThisThread::sleep_for(500ms);
+    setPotentiometerServo(255);ThisThread::sleep_for(500ms);
+    setPotentiometerServo(127);printf("Ready.\n");
 
     while (true) {
         parseXBeeData();
