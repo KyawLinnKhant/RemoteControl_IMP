@@ -14,7 +14,7 @@ BufferedSerial router(PA_11, PA_12, XBEE_BAUD);
 // Inputs
 AnalogIn pot(A5);         // Potentiometer input
 AnalogIn ldr(A4);         // LDR sensor input
-DigitalIn button(USER_BUTTON);  // User button (active LOW)
+DigitalIn button(PB_13);  // User button (active LOW)
 
 // Message buffer
 char xbeeBuff[BUFFSIZE] = {0};
